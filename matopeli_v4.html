@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Matopeli</title>
+<style>
+    body { font-family: Arial, sans-serif; text-align: center;
+           background: #20252b; color: white; margin: 20px; }
+    canvas { background: #111; border: 2px solid #888;
+             max-width: 100%; height: auto; }
+    button { padding: 12px 24px; font-size: 16px; cursor: pointer;
+             background: #79db76; color: #111; border: 0; border-radius: 6px; touch-action: manipulation; }
+    ol { display: inline-block; text-align: left; min-width: 140px; margin-top: 0; }
+    #clock { font-variant-numeric: tabular-nums; }
+    .controls { display: grid; grid-template-columns: repeat(3, 64px);
+                gap: 6px; justify-content: center; margin: 12px auto; }
+    .controls button { width: 64px; height: 58px; padding: 0;
+                       font-size: 30px; touch-action: manipulation;
+                       user-select: none; -webkit-user-select: none; }
+    .controls button:active { background: #d1ffb5; }
+    .up { grid-column: 2; }
+    .left { grid-column: 1; grid-row: 2; }
+    .down { grid-column: 2; grid-row: 2; }
+    .right { grid-column: 3; grid-row: 2; } 
+    @media (max-width: 480px) {
+        body { margin: 8px; }
+        h1 { margin: 8px 0; }
+        canvas { width: min(100%, 48dvh, 400px); box-sizing: border-box; }
+        p { margin: 8px 0; }
+    }
+</style>
+</head>
+<body>
+<h1>Matopeli</h1>
+<p>Pisteet: <span id="score">0</span> / 10 &nbsp; | &nbsp; Aika: <span id="clock">0,00 s</span></p>
+<canvas id="game" width="400" height="400"></canvas>
+<p><button id="startButton" type="button">Aloita uusi peli</button></p>
+<div class="controls" aria-label="Pelin ohjaimet">
+    <button class="up" data-key="ArrowUp" aria-label="Ylös">↑</button>
+    <button class="left" data-key="ArrowLeft" aria-label="Vasemmalle">←</button>
+    <button class="down" data-key="ArrowDown" aria-label="Alas">↓</button>
+    <button class="right" data-key="ArrowRight" aria-label="Oikealle">→</button>
+</div>
+<p id="status" aria-live="polite">Aloita peli painikkeesta.</p>
+
+<p>Ohjaa matoa näppäimistön nuolilla tai näytön nuolipainikkeilla. Seinän läpi pääset vastakkaiselle reunalle. Kerää 10 pistettä mahdollisimman nopeasti.</p>
+<h2>Kolme parasta aikaa</h2>
+<ol id="records"></ol>
+<p id="storageStatus"></p>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const size = 20;
+const cells = canvas.width / size;
+let snake, food, dx, dy, nextX, nextY, score, timer, running = false;
+
+const recordKey = 'matopeli-top3-v3';
+let startTime, clockTimer;
+let records = [];
+try {
+    const saved = JSON.parse(localStorage.getItem(recordKey) || '[]');
+    if (Array.isArray(saved)) records = saved.filter(t => Number.isFinite(t) && t >= 0).sort((a,b) => a-b).slice(0,3);
+} catch (e) {
+    document.getElementById('storageStatus').textContent = 'Ennätykset säilyvät vain tämän sivun aukiolon ajan.';
+}
+function formatTime(ms) {
+    return (ms / 1000).toFixed(2).replace('.', ',') + ' s';
+}
+function showRecords() {
+    const list = document.getElementById('records');
+    list.textContent = '';
+    for (let i = 0; i < 3; i++) {
+        const li = document.createElement('li');
+        li.textContent = i < records.length ? formatTime(records[i]) : '–';
+        list.appendChild(li);
+    }
+}
+function updateClock() {
+    document.getElementById('clock').textContent = formatTime(performance.now() - startTime);
+}
+function saveRecord(elapsed) {
+    records.push(elapsed);
+    records.sort((a,b) => a-b);
+    records = records.slice(0,3);
+    try { localStorage.setItem(recordKey, JSON.stringify(records)); }
+    catch (e) { document.getElementById('storageStatus').textContent = 'Ennätykset säilyvät vain tämän sivun aukiolon ajan.'; }
+    showRecords();
+}
+function startGame() {
+    clearInterval(timer);
+    clearInterval(clockTimer);
+    snake = [{x: 10, y: 10}];
+    dx = nextX = 1;
+    dy = nextY = 0;
+    score = 0;
+    running = true;
+    document.getElementById('score').textContent = score;
+    document.getElementById('status').textContent = 'Peli käynnissä';
+    placeFood();
+    draw();
+    startTime = performance.now();
+    updateClock();
+    clockTimer = setInterval(updateClock, 30);
+    timer = setInterval(update, 220);
+}
+
+function placeFood() {
+    const free = [];
+    for (let y = 0; y < cells; y++) {
+        for (let x = 0; x < cells; x++) {
+            if (!snake.some(p => p.x === x && p.y === y)) free.push({x, y});
+        }
+    }
+    food = free.length ? free[Math.floor(Math.random() * free.length)] : null;
+}
+
+function update() {
+    dx = nextX;
+    dy = nextY;
+    const head = {
+        x: (snake[0].x + dx + cells) % cells,
+        y: (snake[0].y + dy + cells) % cells
+    };
+    const eating = food && head.x === food.x && head.y === food.y;
+    const body = eating ? snake : snake.slice(0, -1);
+    if (body.some(p => p.x === head.x && p.y === head.y)) {
+        endGame('Peli päättyi!');
+        return;
+    }
+    snake.unshift(head);
+    if (eating) {
+        document.getElementById('score').textContent = ++score;
+        if (score === 10) {
+            food = null;
+            const elapsed = performance.now() - startTime;
+            endGame('Tavoite saavutettu! Aika: ' + formatTime(elapsed), elapsed);
+            saveRecord(elapsed);
+            draw();
+            return;
+        }
+        placeFood();
+    } else {
+        snake.pop();
+    }
+    draw();
+    if (!food) endGame('Voitit pelin!');
+}
+
+function draw() {
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#ef4444';
+    if (food) ctx.fillRect(food.x * size, food.y * size, size - 1, size - 1);
+    snake.forEach((p, i) => {
+        ctx.fillStyle = i === 0 ? '#b5ff80' : '#42c95a';
+        ctx.fillRect(p.x * size, p.y * size, size - 1, size - 1);
+    });
+}
+
+function endGame(message, elapsed = performance.now() - startTime) {
+    clearInterval(timer);
+    clearInterval(clockTimer);
+    document.getElementById('clock').textContent = formatTime(elapsed);
+    running = false;
+    document.getElementById('status').textContent = message;
+}
+
+function changeDirection(key) {
+    const directions = {ArrowUp: [0,-1], ArrowDown: [0,1],
+                        ArrowLeft: [-1,0], ArrowRight: [1,0]};
+    const direction = directions[key];
+    if (!direction) return;
+    if (!running) return;
+    const [x, y] = direction;
+    if (x !== -dx || y !== -dy) {
+        nextX = x;
+        nextY = y;
+    }
+}
+document.addEventListener('keydown', e => {
+    if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) return;
+    if (running) e.preventDefault();
+    changeDirection(e.key);
+});
+// Tavallinen click toimii myös kosketusnäytöllä ja näppäimistöllä.
+const startButton = document.getElementById('startButton');
+startButton.addEventListener('click', startGame);
+
+// Kosketusohjaus myös selaimissa, joissa Pointer Events ei ole tuettu.
+document.querySelectorAll('.controls button').forEach(button => {
+    button.addEventListener('click', () => changeDirection(button.dataset.key));
+    button.addEventListener('touchstart', e => {
+        e.preventDefault();
+        changeDirection(button.dataset.key);
+    }, {passive: false});
+});
+showRecords();
+</script>
+</body>
+</html>
